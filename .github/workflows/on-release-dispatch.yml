@@ -1,0 +1,80 @@
+name: "On release dispatch"
+
+# Receives a repository_dispatch from pkgring-sandbox after every release.
+# Opens a PR adding a CHANGELOG.md entry. Maintainer reviews and merges.
+
+on:
+  repository_dispatch:
+    types: [new-release]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  add-changelog-entry:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.20.0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Add changelog entry
+        env:
+          VERSION: ${{ github.event.client_payload.version }}
+          IS_LATEST: ${{ github.event.client_payload.isLatest }}
+          SOURCE_BRANCH: ${{ github.event.client_payload.sourceBranch }}
+          RELEASE_URL: ${{ github.event.client_payload.releaseUrl }}
+          BODY: ${{ github.event.client_payload.body }}
+        run: |
+          set -euo pipefail
+          BRANCH="changelog/v${VERSION}"
+          git switch -c "$BRANCH"
+          node scripts/add-changelog-entry.mjs
+
+          if git diff --quiet; then
+            echo "No CHANGELOG.md change."
+            exit 0
+          fi
+
+          git add CHANGELOG.md
+          git commit -m "docs: add changelog entry for v${VERSION}"
+          git push -u origin "$BRANCH"
+
+      - name: Open PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ github.event.client_payload.version }}
+          IS_LATEST: ${{ github.event.client_payload.isLatest }}
+          SOURCE_BRANCH: ${{ github.event.client_payload.sourceBranch }}
+        run: |
+          set -euo pipefail
+          BRANCH="changelog/v${VERSION}"
+
+          # Skip if branch wasn't pushed (no diff)
+          if ! git ls-remote --exit-code origin "$BRANCH" >/dev/null 2>&1; then
+            echo "No PR to open."
+            exit 0
+          fi
+
+          TITLE="docs: changelog entry for v${VERSION}"
+          if [ "$IS_LATEST" != "true" ]; then
+            TITLE="${TITLE} (line release on ${SOURCE_BRANCH})"
+          fi
+
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "$TITLE" \
+            --body "Auto-generated from pkgring-sandbox release dispatch. Source branch: \`${SOURCE_BRANCH}\`. is_latest: ${IS_LATEST}."
